@@ -1,0 +1,78 @@
+diff --git a/tools/build-linux-compiler-release.sh b/tools/build-linux-compiler-release.sh
+index 3659af7..ab39618 100755
+--- a/tools/build-linux-compiler-release.sh
++++ b/tools/build-linux-compiler-release.sh
+@@ -2,7 +2,7 @@
+ # tools/build-linux-compiler-release.sh — build, package and gate a Linux Blood compiler
+ # release archive (linux-x86_64 or cross-compiled linux-arm64) from this checkout.
+ #
+-#   tools/build-linux-compiler-release.sh [--target linux-x86_64|linux-arm64] <seed-blood-bin> <almalinux8-sysroot> <out-dir>
++#   tools/build-linux-compiler-release.sh [--target linux-x86_64|linux-x86_64-baseline|linux-arm64] <seed-blood-bin> <almalinux8-sysroot> <out-dir>
+ #
+ # Runs on a Linux x86_64 host that can execute the pinned seed (or host-built) compiler. The new compiler is
+ # linked against <almalinux8-sysroot> through a generated BLOOD_CC wrapper plus
+@@ -121,6 +121,12 @@ case $target in
+         gcc_triple=x86_64-redhat-linux
+         blood_cpu=x86-64-v3
+         ;;
++    linux-x86_64-baseline)
++        cross=0
++        target_triple=x86_64-unknown-linux-gnu
++        gcc_triple=x86_64-redhat-linux
++        blood_cpu=x86-64
++        ;;
+     linux-arm64)
+         cross=1
+         target_triple=aarch64-unknown-linux-gnu
+@@ -128,7 +134,7 @@ case $target in
+         blood_cpu=generic
+         ;;
+     *)
+-        die "unsupported --target '$target' (expected linux-x86_64 or linux-arm64)"
++        die "unsupported --target '$target' (expected linux-x86_64, linux-x86_64-baseline or linux-arm64)"
+         ;;
+ esac
+ 
+@@ -513,7 +519,7 @@ fi
+ 
+ isa_obj=
+ isa_lds=
+-if [ "$use_lld" = 1 ] && [ "$cross" = 0 ]; then
++if [ "$use_lld" = 1 ] && [ "$cross" = 0 ] && [ "$blood_cpu" = x86-64-v3 ]; then
+     # ld.lld ignores -z x86-64-v3 and drops GNU_PROPERTY_X86_ISA_1_NEEDED from input
+     # .note.gnu.property sections. Place the note in a custom input section and map it into the
+     # output .note.gnu.property via INSERT AFTER so ld.lld emits both PT_GNU_PROPERTY and PT_NOTE.
+@@ -548,6 +554,11 @@ fi
+ export BLOOD_RELEASE_CLANG=$clang BLOOD_RELEASE_SYSROOT=$sysroot BLOOD_RELEASE_COMPAT=$compat_obj
+ export BLOOD_RELEASE_USE_LLD="$use_lld" BLOOD_RELEASE_LLD="$lld"
+ export BLOOD_RELEASE_ISA_OBJ="$isa_obj" BLOOD_RELEASE_ISA_LDS="$isa_lds"
++if [ "$blood_cpu" = x86-64-v3 ]; then
++    export BLOOD_RELEASE_ISA_FLAG=-Wl,-z,x86-64-v3
++else
++    export BLOOD_RELEASE_ISA_FLAG=
++fi
+ export BLOOD_RELEASE_FLAG_DIR="$work/logs/cc-flags"
+ if [ "$cross" = 1 ]; then
+     export BLOOD_RELEASE_TARGET="$target_triple"
+@@ -659,7 +670,7 @@ while [ $i -lt $n ]; do
+   i=$((i+1))
+ done
+ exec "$real" --sysroot="$sysroot" --gcc-toolchain="$sysroot/usr" -fuse-ld=bfd \
+-  -Wl,-z,x86-64-v3 \
++  ${BLOOD_RELEASE_ISA_FLAG:+"$BLOOD_RELEASE_ISA_FLAG"} \
+   -Wl,--wrap=posix_spawn_file_actions_addchdir_np \
+   "$@" -Wl,-z,nopack-relative-relocs "$compat" -ldl -lpthread
+ WRAPPER
+@@ -775,7 +786,11 @@ if [ "$cross" = 1 ]; then
+         die "sysroot probe binary is not ARM aarch64"
+ else
+     readelf -n "$work/tmp/probe" > "$work/tmp/probe.notes" 2>/dev/null || :
+-    grep -q 'x86-64-v3' "$work/tmp/probe.notes" || die "sysroot probe binary does not declare x86-64-v3"
++    if [ "$blood_cpu" = x86-64-v3 ]; then
++        grep -q 'x86-64-v3' "$work/tmp/probe.notes" || die "sysroot probe binary does not declare x86-64-v3"
++    elif grep -Eq 'x86 ISA needed:.*x86-64-v[234]' "$work/tmp/probe.notes"; then
++        die "baseline sysroot probe binary declares a newer x86 ISA level"
++    fi
+ fi
+ readelf -d "$work/tmp/probe" > "$work/tmp/probe.dyn" 2>/dev/null || :
+ if grep -q '(RELR)' "$work/tmp/probe.dyn"; then
